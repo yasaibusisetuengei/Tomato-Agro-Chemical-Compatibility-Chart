@@ -1,4 +1,5 @@
 from datetime import datetime
+import html
 import itertools
 import os
 import re
@@ -16,23 +17,84 @@ st.set_page_config(
     layout="wide"
 )
 
-# ドロップダウンの重なり・はみ出しや下部要素との干渉を軽減するCSS
+# モーダル表示中の背景スクロールロック＆スクロールチェーン防止CSS
 st.markdown(
     """
     <style>
         .block-container {
             padding-bottom: 5rem;
         }
+        /* フォールバック用（selectbox使用時） */
         div[data-baseweb="popover"] {
             z-index: 9999 !important;
+            overscroll-behavior: contain !important;
         }
         div[data-baseweb="popover"] ul[role="listbox"] {
-            max-height: 280px !important;
+            max-height: 50dvh !important;
             overflow-y: auto !important;
+            overscroll-behavior: contain !important;
+            -webkit-overflow-scrolling: touch !important;
+            padding-top: 8px !important;
+            padding-bottom: 24px !important;
+        }
+        /* ポップアップ（モーダル）表示中は背後のページスクロールを防止 */
+        html:has(div[data-testid="stDialog"]),
+        body:has(div[data-testid="stDialog"]),
+        html:has(div[role="dialog"]),
+        body:has(div[role="dialog"]),
+        body:has(div[data-testid="stDialog"]) [data-testid="stAppViewContainer"],
+        body:has(div[role="dialog"]) [data-testid="stAppViewContainer"],
+        body:has(div[data-testid="stDialog"]) section.main,
+        body:has(div[role="dialog"]) section.main {
+            overflow: hidden !important;
+            overscroll-behavior: none !important;
+        }
+        /* モーダル本体をスマホ画面高さ内に収め、上端・下端の見切れを防ぐ */
+        div[data-baseweb="modal"],
+        div[data-testid="stDialog"] {
+            overscroll-behavior: contain !important;
+        }
+        div[role="dialog"] {
+            max-height: 90dvh !important;
+            overflow-y: auto !important;
+            overscroll-behavior: contain !important;
+            -webkit-overflow-scrolling: touch !important;
+        }
+        /* モーダル内のスクロール領域（スクロールチェーン防止＋iOS慣性スクロール） */
+        div[role="dialog"] [data-testid="stVerticalBlockBorderWrapper"],
+        div[role="dialog"] [data-testid="stVerticalBlockBorderWrapper"] > div,
+        div[role="dialog"] [style*="overflow"] {
+            overscroll-behavior: contain !important;
+            -webkit-overflow-scrolling: touch !important;
+        }
+        div[role="dialog"] [data-testid="stVerticalBlockBorderWrapper"] > div {
+            max-height: 55dvh !important;
+            touch-action: pan-y !important;
+        }
+        /* スマホで誤タップしにくい最小タップ高さ */
+        div[role="dialog"] button {
+            min-height: 44px;
         }
         div[data-testid="stPills"] button {
             padding: 0.25rem 0.65rem;
             font-size: 0.9rem;
+        }
+        /* 薬剤カードの選択中表示 */
+        .selected-med-box {
+            background-color: #f0f7ff;
+            border: 1px solid #b6d4fe;
+            border-radius: 0.5rem;
+            padding: 0.5rem 0.75rem;
+            margin-bottom: 0.5rem;
+            font-weight: 600;
+            color: #0b4f8c;
+            word-break: break-word;
+        }
+        .selected-med-box.empty {
+            background-color: #f8f9fa;
+            border-color: #dee2e6;
+            color: #6c757d;
+            font-weight: 400;
         }
     </style>
     """,
@@ -180,9 +242,9 @@ def _is_valid_label(label) -> bool:
 # ----------------------------------------------------
 # 5. データ読み込み
 # ----------------------------------------------------
-CSV_FILENAME = "20261223tomato.csv"
+CSV_FILENAME = "20261124tomato.csv"
 
-# 通常はCSVファイル（20261223tomato.csv）側で不要な農薬を削除してください。
+# 通常はCSVファイル（20261124tomato.csv）側で不要な農薬を削除してください。
 # 一時的にアプリ側だけで非表示にしたい薬剤がある場合のみ、以下のように記載します。
 # 例: EXCLUDED_MEDICINES = {"オレート液剤", "カウンター乳剤"}
 EXCLUDED_MEDICINES = set()
@@ -308,8 +370,81 @@ def clear_medicine_filter(idx: int):
     """指定した薬剤スロットの行・文字・キーワード絞り込みをまとめて解除する"""
     st.session_state[f"row_{idx}"] = None
     st.session_state[f"keyword_{idx}"] = ""
+    st.session_state[f"modal_kw_{idx}"] = ""
     for row_name in ROW_NAMES:
         st.session_state.pop(f"initial_{idx}_{row_name}", None)
+
+
+def _reset_modal_keyword(idx: int):
+    st.session_state[f"modal_kw_{idx}"] = ""
+
+
+def _select_medicine(idx: int, med_name: str):
+    st.session_state[f"med_{idx}"] = med_name
+    st.session_state[f"modal_kw_{idx}"] = ""
+
+
+def _clear_selected_medicine(idx: int):
+    st.session_state[f"med_{idx}"] = None
+    st.session_state[f"modal_kw_{idx}"] = ""
+
+
+# Streamlit 1.37+ は st.dialog、1.34〜1.36 は st.experimental_dialog を利用
+_dialog_decorator = getattr(st, "dialog", None) or getattr(st, "experimental_dialog", None)
+
+if _dialog_decorator is not None:
+    @_dialog_decorator("薬剤を選択してください")
+    def open_medicine_picker_modal(idx: int, candidates: list, filter_summary: str):
+        current_med = st.session_state.get(f"med_{idx}")
+        st.caption(f"【薬剤 {idx + 1}】 {filter_summary} ／ 候補: {len(candidates)}件")
+
+        # 折りたたんでおき、ポップアップを開いた直後にスマホのキーボードが一覧を隠すのを防ぐ
+        with st.expander("🔍 キーワードでさらに絞り込む（任意）", expanded=False):
+            modal_kw = st.text_input(
+                "薬剤名の一部を入力",
+                key=f"modal_kw_{idx}",
+                placeholder="例：フロ、ベルクート",
+            )
+
+        norm_modal_kw = normalize_for_search(modal_kw)
+        display_list = [
+            m for m in candidates
+            if not norm_modal_kw or norm_modal_kw in normalize_for_search(m)
+        ]
+
+        if norm_modal_kw:
+            st.caption(f"絞り込み結果: {len(display_list)}件")
+
+        if current_med is not None:
+            if st.button(
+                "選択を解除（未選択に戻す）",
+                key=f"modal_unselect_{idx}",
+                use_container_width=True,
+                on_click=_clear_selected_medicine,
+                args=(idx,),
+            ):
+                st.rerun()
+
+        if not display_list:
+            st.warning("該当する薬剤がありません。キーワードを消去して再度お試しください。")
+            return
+
+        # 背景スクロールと分離された独立スクロール領域（上下に余白を設け、先頭・末尾も押しやすくする）
+        with st.container(height=360, border=True):
+            st.markdown("<div style='height: 6px;'></div>", unsafe_allow_html=True)
+            for med in display_list:
+                is_selected = (med == current_med)
+                label = f"✅ {med}" if is_selected else med
+                if st.button(
+                    label,
+                    key=f"pick_{idx}_{med}",
+                    use_container_width=True,
+                    type="primary" if is_selected else "secondary",
+                    on_click=_select_medicine,
+                    args=(idx, med),
+                ):
+                    st.rerun()
+            st.markdown("<div style='height: 20px;'></div>", unsafe_allow_html=True)
 
 
 def render_single_selector(label: str, options: list, key: str, placeholder: str):
@@ -384,8 +519,11 @@ for row_start in range(0, num_select, grid_cols):
 
                 # 条件に応じて候補リストを抽出
                 filtered_list = all_medicines
+                filter_parts = []
                 if selected_row:
+                    filter_parts.append(selected_row)
                     if selected_initial:
+                        filter_parts.append(selected_initial)
                         filtered_list = [
                             m for m in filtered_list
                             if get_initial_hiragana(m) == selected_initial
@@ -399,11 +537,13 @@ for row_start in range(0, num_select, grid_cols):
 
                 norm_keyword = normalize_for_search(keyword)
                 if norm_keyword:
+                    filter_parts.append(f"「{keyword.strip()}」")
                     filtered_list = [
                         m for m in filtered_list
                         if norm_keyword in normalize_for_search(m)
                     ]
 
+                filter_summary = " ／ ".join(filter_parts) if filter_parts else "絞り込みなし（全件表示）"
                 st.caption(f"候補: {len(filtered_list)}件")
 
                 med_key = f"med_{i}"
@@ -412,15 +552,44 @@ for row_start in range(0, num_select, grid_cols):
                     if st.session_state.get(med_key) not in filtered_list:
                         st.session_state[med_key] = None
 
-                    selected_med = st.selectbox(
-                        "薬剤を選択",
-                        options=filtered_list,
-                        index=None,
-                        placeholder="薬剤を選択してください",
-                        key=med_key,
-                    )
-                    if selected_med is not None:
-                        selected_medicines.append(selected_med)
+                    if _dialog_decorator is not None:
+                        current_med = st.session_state.get(med_key)
+                        if current_med is not None:
+                            st.markdown(
+                                f"<div class='selected-med-box'>✅ {html.escape(current_med)}</div>",
+                                unsafe_allow_html=True,
+                            )
+                            open_label = "📋 薬剤を変更（一覧を開く）"
+                        else:
+                            st.markdown(
+                                "<div class='selected-med-box empty'>未選択</div>",
+                                unsafe_allow_html=True,
+                            )
+                            open_label = "📋 薬剤を選択（一覧を開く）"
+
+                        if st.button(
+                            open_label,
+                            key=f"open_picker_{i}",
+                            use_container_width=True,
+                            type="primary" if current_med is None else "secondary",
+                            on_click=_reset_modal_keyword,
+                            args=(i,),
+                        ):
+                            open_medicine_picker_modal(i, filtered_list, filter_summary)
+
+                        if current_med is not None:
+                            selected_medicines.append(current_med)
+                    else:
+                        # 古い Streamlit 環境（st.dialog 未実装）向けフォールバック
+                        selected_med = st.selectbox(
+                            "薬剤を選択",
+                            options=filtered_list,
+                            index=None,
+                            placeholder="薬剤を選択してください",
+                            key=med_key,
+                        )
+                        if selected_med is not None:
+                            selected_medicines.append(selected_med)
                 else:
                     st.session_state[med_key] = None
                     st.warning("該当する薬剤がありません。絞り込みを解除するか条件を変更してください。")
