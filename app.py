@@ -43,9 +43,9 @@ st.markdown(
         html:has(div[role="dialog"]),
         body:has(div[role="dialog"]),
         body:has(div[data-testid="stDialog"]) [data-testid="stAppViewContainer"],
-        body:has(div[data-testid="stDialog"]) [data-testid="stAppViewContainer"],
+        body:has(div[role="dialog"]) [data-testid="stAppViewContainer"],
         body:has(div[data-testid="stDialog"]) section.main,
-        body:has(div[data-testid="stDialog"]) section.main {
+        body:has(div[role="dialog"]) section.main {
             overflow: hidden !important;
             overscroll-behavior: none !important;
         }
@@ -500,6 +500,7 @@ def clear_medicine_filter(idx: int):
     """指定した薬剤スロットの病害虫・行・文字の絞り込みをまとめて解除する"""
     st.session_state[f"pest_{idx}"] = None
     st.session_state[f"row_{idx}"] = None
+    st.session_state.pop(f"row_filter_state_{idx}", None)
     for row_name in ROW_NAMES:
         st.session_state.pop(f"initial_{idx}_{row_name}", None)
 
@@ -732,13 +733,26 @@ for row_start in range(0, num_select, grid_cols):
 
                 st.caption(f"候補: {len(filtered_list)}件")
 
-                # 4) 薬剤を選択（元のドロップダウン方式＋残り1剤時の自動選択）
+                # 4) 薬剤を選択（元のドロップダウン方式）
                 med_key = f"med_{i}"
+                filter_state_key = f"row_filter_state_{i}"
+                current_filter_state = (selected_pest, selected_row, selected_initial)
+                prev_filter_state = st.session_state.get(filter_state_key)
+                row_filter_changed = (current_filter_state != prev_filter_state)
+                st.session_state[filter_state_key] = current_filter_state
+
                 if filtered_list:
-                    if len(filtered_list) == 1:
-                        st.session_state[med_key] = filtered_list[0]
-                    elif st.session_state.get(med_key) not in filtered_list:
+                    # 絞り込み条件変更で候補外になった旧選択値を安全にリセット
+                    if st.session_state.get(med_key) not in filtered_list:
                         st.session_state[med_key] = None
+
+                    # 行の選択や行内の絞り込みで残り1剤になった場合は自動的に選択する
+                    if (
+                        selected_row is not None
+                        and len(filtered_list) == 1
+                        and row_filter_changed
+                    ):
+                        st.session_state[med_key] = filtered_list[0]
 
                     selected_med = st.selectbox(
                         "薬剤を選択",
@@ -748,8 +762,6 @@ for row_start in range(0, num_select, grid_cols):
                         key=med_key,
                     )
                     if selected_med is not None:
-                        if len(filtered_list) == 1:
-                            st.caption("※候補が1件のみのため自動選択されています")
                         med_pests = med_pests_map.get(selected_med, [])
                         if med_pests:
                             st.caption(f"適用病害虫: {'、'.join(med_pests)}")
