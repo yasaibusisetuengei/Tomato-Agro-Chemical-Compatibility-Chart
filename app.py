@@ -43,9 +43,9 @@ st.markdown(
         html:has(div[role="dialog"]),
         body:has(div[role="dialog"]),
         body:has(div[data-testid="stDialog"]) [data-testid="stAppViewContainer"],
-        body:has(div[role="dialog"]) [data-testid="stAppViewContainer"],
+        body:has(div[data-testid="stDialog"]) [data-testid="stAppViewContainer"],
         body:has(div[data-testid="stDialog"]) section.main,
-        body:has(div[role="dialog"]) section.main {
+        body:has(div[data-testid="stDialog"]) section.main {
             overflow: hidden !important;
             overscroll-behavior: none !important;
         }
@@ -103,6 +103,97 @@ st.markdown(
 )
 
 # ----------------------------------------------------
+# 1.5 外部txtファイル読み込み（エラー時は修正を促して停止）
+# ----------------------------------------------------
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+PASSWORD_TXT = "password.txt"
+CSV_FILENAME_TXT = "csv_filename.txt"
+DISEASE_NAMES_TXT = "disease_names.txt"
+PEST_READING_MAP_TXT = "pest_reading_map.txt"
+
+
+def _read_txt_lines_strict(filename: str) -> tuple[list[str], str | None]:
+    """外部txtファイルを読み込み、(有効行リスト, エラーメッセージ) を返す"""
+    path = os.path.join(BASE_DIR, filename)
+    if not os.path.exists(path):
+        return [], f"⚠️ `{filename}` が見つかりません。`{filename}` を配置・修正してください。"
+
+    last_error = "文字コードまたは形式を読み取れませんでした。"
+    for enc in ("utf-8-sig", "utf-8", "cp932"):
+        try:
+            with open(path, "r", encoding=enc) as f:
+                lines = []
+                for raw in f:
+                    line = raw.strip().strip("\u3000")
+                    if not line or line.startswith("#"):
+                        continue
+                    lines.append(line)
+            if not lines:
+                return [], f"⚠️ `{filename}` に有効な設定行がありません。`{filename}` を修正してください。"
+            return lines, None
+        except Exception as e:
+            last_error = str(e)
+            continue
+
+    return [], f"⚠️ `{filename}` の読み込みに失敗しました（{last_error}）。`{filename}` を修正してください。"
+
+
+def load_config_from_txt():
+    errors = []
+
+    password_lines, err = _read_txt_lines_strict(PASSWORD_TXT)
+    if err:
+        errors.append(err)
+        app_password = ""
+    else:
+        app_password = password_lines[0]
+
+    csv_lines, err = _read_txt_lines_strict(CSV_FILENAME_TXT)
+    if err:
+        errors.append(err)
+        csv_filename = ""
+    else:
+        csv_filename = csv_lines[0]
+
+    disease_lines, err = _read_txt_lines_strict(DISEASE_NAMES_TXT)
+    if err:
+        errors.append(err)
+        disease_names = set()
+    else:
+        disease_names = set(disease_lines)
+
+    reading_lines, err = _read_txt_lines_strict(PEST_READING_MAP_TXT)
+    pest_reading_map = {}
+    if err:
+        errors.append(err)
+    else:
+        bad_lines = []
+        for idx, line in enumerate(reading_lines, start=1):
+            parts = re.split(r"\s*(?:=|＝|:|：|\t)\s*", line, maxsplit=1)
+            if len(parts) != 2 or not parts[0] or not parts[1]:
+                bad_lines.append(f"{idx}行目: {line}")
+                continue
+            pest_reading_map[parts[0].strip()] = parts[1].strip()
+        if bad_lines:
+            errors.append(
+                f"⚠️ `{PEST_READING_MAP_TXT}` に書式エラーがあります（`病害虫名=読み仮名` 形式で記述してください）: "
+                + " / ".join(bad_lines)
+                + f" — `{PEST_READING_MAP_TXT}` を修正してください。"
+            )
+        if not pest_reading_map:
+            errors.append(f"⚠️ `{PEST_READING_MAP_TXT}` に有効な対応付けがありません。`{PEST_READING_MAP_TXT}` を修正してください。")
+
+    return app_password, csv_filename, disease_names, pest_reading_map, errors
+
+
+APP_PASSWORD, CSV_FILENAME, DISEASE_NAMES, PEST_READING_MAP, config_errors = load_config_from_txt()
+if config_errors:
+    for msg in config_errors:
+        st.error(msg)
+    st.stop()
+
+# ----------------------------------------------------
 # 2. ログイン認証機能
 # ----------------------------------------------------
 def check_password():
@@ -114,11 +205,10 @@ def check_password():
         st.title("🍅 トマト農薬混用事例検索アプリ - ログイン")
         st.warning("このアプリを利用するにはパスワードが必要です。")
 
-        default_password = st.secrets.get("password", "tomato123")
         password = st.text_input("パスワードを入力してください", type="password")
 
         if st.button("ログイン"):
-            if password == default_password:
+            if password == APP_PASSWORD:
                 st.session_state["authenticated"] = True
                 st.rerun()
             else:
@@ -255,52 +345,6 @@ def _split_pests(text: str) -> list:
     return [p.strip() for p in re.split(r"[、,，]", text) if p.strip()]
 
 
-# 適用病害虫の分類（病害／害虫）と五十音順ソート用の読み仮名
-DISEASE_NAMES = {
-    "うどんこ病", "疫病", "かいよう病", "褐色輪紋病", "菌核病",
-    "茎えそ細菌病", "すすかび病", "炭疽病", "苗立枯病", "軟腐病",
-    "灰色かび病", "葉かび病", "斑点細菌病", "斑点病", "輪紋病",
-}
-
-PEST_READING_MAP = {
-    # 病害（15種）
-    "うどんこ病": "うどんこびょう",
-    "疫病": "えきびょう",
-    "かいよう病": "かいようびょう",
-    "褐色輪紋病": "かっしょくりんもんびょう",
-    "菌核病": "きんかくびょう",
-    "茎えそ細菌病": "くきえそさいきんびょう",
-    "すすかび病": "すすかびびょう",
-    "炭疽病": "たんそびょう",
-    "苗立枯病": "なえたちがれびょう",
-    "軟腐病": "なんぷびょう",
-    "灰色かび病": "はいいろかびびょう",
-    "葉かび病": "はかびびょう",
-    "斑点細菌病": "はんてんさいきんびょう",
-    "斑点病": "はんてんびょう",
-    "輪紋病": "りんもんびょう",
-    # 害虫（18種）
-    "アザミウマ類": "あざみうまるい",
-    "アブラムシ類": "あぶらむしるい",
-    "オオタバコガ": "おおたばこが",
-    "オオニジュウヤホシテントウ": "おおにじゅうやほしてんとう",
-    "オンシツコナジラミ幼虫": "おんしつこなじらみようちゅう",
-    "カメムシ類": "かめむしるい",
-    "クロバネキノコバエ類": "くろばねきのこばえるい",
-    "コナジラミ類": "こなじらみるい",
-    "シロイチモジヨトウ": "しろいちもじよとう",
-    "タバココナジラミ類": "たばここなじらみるい",
-    "タバココナジラミ類幼虫": "たばここなじらみるいようちゅう",
-    "チャノホコリダニ": "ちゃのほこりだに",
-    "トマトキバガ": "とまときばが",
-    "トマトサビダニ": "とまとさびだに",
-    "ナミハダニ": "なみはだに",
-    "ハスモンヨトウ": "はすもんよとう",
-    "ハダニ類": "はだにるい",
-    "ハモグリバエ類": "はもぐりばえるい",
-}
-
-
 def is_disease_name(name: str) -> bool:
     """病害か害虫かを判定する（未知項目は '病' を含むかでフォールバック）"""
     if name in DISEASE_NAMES:
@@ -317,9 +361,7 @@ def pest_sort_key(name: str):
 # ----------------------------------------------------
 # 5. データ読み込み
 # ----------------------------------------------------
-CSV_FILENAME = "20261228tomato.csv"
-
-# 通常はCSVファイル（20261228tomato.csv）側で不要な農薬を削除してください。
+# 通常はCSVファイル側で不要な農薬を削除してください。
 # 一時的にアプリ側だけで非表示にしたい薬剤がある場合のみ、以下のように記載します。
 # 例: EXCLUDED_MEDICINES = {"オレート液剤", "カウンター乳剤"}
 EXCLUDED_MEDICINES = set()
@@ -372,16 +414,20 @@ def load_data(file_path: str, file_mtime: float, file_size: int):
     return None
 
 
-CSV_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), CSV_FILENAME)
+CSV_PATH = os.path.join(BASE_DIR, CSV_FILENAME)
 if not os.path.exists(CSV_PATH):
-    st.error(f"⚠️ 混用表データ（{CSV_FILENAME}）が見つかりません。ファイルがリポジトリ内に正しくアップロードされているか確認してください。")
+    st.error(
+        f"⚠️ 混用表データ（`{CSV_FILENAME}`）が見つかりません。`{CSV_FILENAME_TXT}` の記述またはCSVファイルの配置を修正してください。"
+    )
     st.stop()
 
 stat_info = os.stat(CSV_PATH)
 df_matrix = load_data(CSV_PATH, stat_info.st_mtime, stat_info.st_size)
 
 if df_matrix is None or df_matrix.empty:
-    st.error(f"⚠️ 混用表データ（{CSV_FILENAME}）の読み込みに失敗しました。ファイル形式を確認してください。")
+    st.error(
+        f"⚠️ 混用表データ（`{CSV_FILENAME}`）の読み込みに失敗しました。`{CSV_FILENAME_TXT}` またはCSVファイルの形式を修正してください。"
+    )
     st.stop()
 
 # ----------------------------------------------------
@@ -500,7 +546,6 @@ def clear_medicine_filter(idx: int):
     """指定した薬剤スロットの病害虫・行・文字の絞り込みをまとめて解除する"""
     st.session_state[f"pest_{idx}"] = None
     st.session_state[f"row_{idx}"] = None
-    st.session_state.pop(f"row_filter_state_{idx}", None)
     for row_name in ROW_NAMES:
         st.session_state.pop(f"initial_{idx}_{row_name}", None)
 
@@ -733,26 +778,13 @@ for row_start in range(0, num_select, grid_cols):
 
                 st.caption(f"候補: {len(filtered_list)}件")
 
-                # 4) 薬剤を選択（元のドロップダウン方式）
+                # 4) 薬剤を選択（元のドロップダウン方式＋残り1剤時の自動選択）
                 med_key = f"med_{i}"
-                filter_state_key = f"row_filter_state_{i}"
-                current_filter_state = (selected_pest, selected_row, selected_initial)
-                prev_filter_state = st.session_state.get(filter_state_key)
-                row_filter_changed = (current_filter_state != prev_filter_state)
-                st.session_state[filter_state_key] = current_filter_state
-
                 if filtered_list:
-                    # 絞り込み条件変更で候補外になった旧選択値を安全にリセット
-                    if st.session_state.get(med_key) not in filtered_list:
-                        st.session_state[med_key] = None
-
-                    # 行の選択や行内の絞り込みで残り1剤になった場合は自動的に選択する
-                    if (
-                        selected_row is not None
-                        and len(filtered_list) == 1
-                        and row_filter_changed
-                    ):
+                    if len(filtered_list) == 1:
                         st.session_state[med_key] = filtered_list[0]
+                    elif st.session_state.get(med_key) not in filtered_list:
+                        st.session_state[med_key] = None
 
                     selected_med = st.selectbox(
                         "薬剤を選択",
@@ -762,6 +794,8 @@ for row_start in range(0, num_select, grid_cols):
                         key=med_key,
                     )
                     if selected_med is not None:
+                        if len(filtered_list) == 1:
+                            st.caption("※候補が1件のみのため自動選択されています")
                         med_pests = med_pests_map.get(selected_med, [])
                         if med_pests:
                             st.caption(f"適用病害虫: {'、'.join(med_pests)}")
