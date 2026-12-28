@@ -43,9 +43,9 @@ st.markdown(
         html:has(div[role="dialog"]),
         body:has(div[role="dialog"]),
         body:has(div[data-testid="stDialog"]) [data-testid="stAppViewContainer"],
-        body:has(div[role="dialog"]) [data-testid="stAppViewContainer"],
+        body:has(div[data-testid="stDialog"]) [data-testid="stAppViewContainer"],
         body:has(div[data-testid="stDialog"]) section.main,
-        body:has(div[role="dialog"]) section.main {
+        body:has(div[data-testid="stDialog"]) section.main {
             overflow: hidden !important;
             overscroll-behavior: none !important;
         }
@@ -732,11 +732,12 @@ for row_start in range(0, num_select, grid_cols):
 
                 st.caption(f"候補: {len(filtered_list)}件")
 
-                # 4) 薬剤を選択（元のドロップダウン方式）
+                # 4) 薬剤を選択（元のドロップダウン方式＋残り1剤時の自動選択）
                 med_key = f"med_{i}"
                 if filtered_list:
-                    # 絞り込み条件変更で候補外になった旧選択値を安全にリセット
-                    if st.session_state.get(med_key) not in filtered_list:
+                    if len(filtered_list) == 1:
+                        st.session_state[med_key] = filtered_list[0]
+                    elif st.session_state.get(med_key) not in filtered_list:
                         st.session_state[med_key] = None
 
                     selected_med = st.selectbox(
@@ -747,6 +748,8 @@ for row_start in range(0, num_select, grid_cols):
                         key=med_key,
                     )
                     if selected_med is not None:
+                        if len(filtered_list) == 1:
+                            st.caption("※候補が1件のみのため自動選択されています")
                         med_pests = med_pests_map.get(selected_med, [])
                         if med_pests:
                             st.caption(f"適用病害虫: {'、'.join(med_pests)}")
